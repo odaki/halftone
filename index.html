@@ -337,7 +337,15 @@
         <div class="hint">0にするとG0（機械の最大速度）</div>
       </div>
 
+      <div class="span2" style="display:flex;justify-content:flex-end;">
+        <button type="button" id="btn-reset-gcode" class="small-btn">↺ G-code 設定をデフォルトに戻す</button>
+      </div>
+
     </div>
+  </div>
+  <div class="span2" style="display:flex;justify-content:flex-end;align-items:center;gap:10px;border-top:1px solid #333;padding-top:8px;">
+    <span class="hint" style="margin:0;">設定はこのブラウザに自動保存されます</span>
+    <button type="button" id="btn-reset-settings" class="small-btn">↺ 描画設定をデフォルトに戻す</button>
   </div>
 </div>
 
@@ -653,14 +661,68 @@ setInterval(updateRenderBtn,200);
 // ============================================================
 // 初期化
 // ============================================================
-updateAdvancedState();
-updateAngleSliderStates();
-updateCanvasShapeState();
-updateGridSliderStep();
-rGrid.value=gridMmToSlider(numValue(iPen,0.2)*5);
-updateGridLabel();
-updateRadiusLabel();
-vGcr.textContent=(parseInt(rGcr.value)/20).toFixed(2);
+// ============================================================
+// 描画設定の保存・復元（localStorage）
+// ============================================================
+// 保存対象の入力欄。グリッド間隔はスライダー内部値ではなく mm 値で、角度はモードごとの保存値で持つ。
+// i-advanced / i-gcode-show はパネルの開閉状態（描画には影響しない）
+const SETTINGS_STORAGE_KEY='halftone.settings';
+const SETTINGS_FIELDS=['i-mode','i-use-k','i-cshape','i-cw','i-ch','i-margin','i-bg','i-pen','i-shape','r-radius','r-gcr','i-advanced','i-gcode-show'];
+const readField=id=>{const el=$(id);return el.type==='checkbox'?el.checked:el.value;};
+const writeField=(id,v)=>{const el=$(id);if(el.type==='checkbox')el.checked=!!v;else el.value=v;};
+// HTML に書かれた初期値（＝デフォルト）を、復元前に控えておく
+const DEFAULT_SETTINGS={fields:Object.fromEntries(SETTINGS_FIELDS.map(id=>[id,readField(id)])),gridMult:5,angles:structuredClone(ANGLE_DEFAULTS_BY_MODE)};
+
+function collectSettings(){
+  // スライダーが表しているのは prevMode の角度。チェックボックス/セレクトは change より先に input が届き、
+  // その時点では getCurrentMode() が切替後のモードを返すため、そちらに保存すると別モードの角度を上書きしてしまう
+  saveAngles(prevMode);
+  return {fields:Object.fromEntries(SETTINGS_FIELDS.map(id=>[id,readField(id)])),gridMm:getGridMm(),angles:structuredClone(angleSavedByMode)};
+}
+function saveSettings(){
+  try{localStorage.setItem(SETTINGS_STORAGE_KEY,JSON.stringify(collectSettings()));}catch(e){}
+}
+// プリセットボタンの選択表示を現在値に合わせる
+function updatePresetActive(){
+  const pen=numValue(iPen,0.2);
+  document.querySelectorAll('[data-grid-mult]').forEach(b=>b.classList.toggle('active',parseInt(rGrid.value)===gridMmToSlider(pen*parseFloat(b.dataset.gridMult))));
+  document.querySelectorAll('[data-radius-val]').forEach(b=>b.classList.toggle('active',parseInt(rRadius.value)===radiusRatioToSlider(parseFloat(b.dataset.radiusVal))));
+}
+// 設定オブジェクトを画面に反映し、依存する表示をすべて更新する（復元とリセットで共用）
+function applySettings(st){
+  for(const [id,v] of Object.entries(st.fields||{}))if($(id))writeField(id,v);
+  for(const mode of Object.keys(angleSavedByMode))if(st.angles&&st.angles[mode])Object.assign(angleSavedByMode[mode],st.angles[mode]);
+  prevMode=getCurrentMode();
+  restoreAngles(prevMode);
+  $('advanced-group').style.display=$('i-advanced').checked?'block':'none';
+  $('gcode-group').style.display=$('i-gcode-show').checked?'block':'none';
+  updateAdvancedState();
+  updateAngleSliderStates();
+  updateCanvasShapeState();
+  updateGridSliderStep();
+  rGrid.value=gridMmToSlider(st.gridMm??numValue(iPen,0.2)*(st.gridMult||5));
+  updateGridLabel();
+  updateRadiusLabel();
+  vGcr.textContent=(parseInt(rGcr.value)/20).toFixed(2);
+  updatePresetActive();
+  clampCrop();drawCropPreview();
+}
+function loadSettings(){
+  let st=null;
+  try{st=JSON.parse(localStorage.getItem(SETTINGS_STORAGE_KEY));}catch(e){}
+  applySettings(st||DEFAULT_SETTINGS);
+}
+// controls 内の操作はすべて保存（各要素のハンドラの後にバブリングで届くので、モード切替後の角度も反映される）
+document.querySelector('.controls').addEventListener('input',saveSettings);
+document.querySelector('.controls').addEventListener('change',saveSettings);
+document.querySelectorAll('.preset-btn,.angle-reset,#btn-reset-angles').forEach(b=>b.addEventListener('click',saveSettings));
+$('btn-reset-settings').addEventListener('click',()=>{
+  if(!confirm('描画設定（モード・キャンバス・ペン・ハーフトーン・角度・GCR）をデフォルトに戻します。\n画像とクロップ位置、G-code 設定はそのままです。'))return;
+  applySettings(structuredClone(DEFAULT_SETTINGS));
+  try{localStorage.removeItem(SETTINGS_STORAGE_KEY);}catch(e){}
+});
+
+loadSettings();
 updateRenderBtn();
 
 document.querySelectorAll('input[type=range]').forEach(el=>{
@@ -1179,6 +1241,13 @@ $('i-gcode-show').addEventListener('change',function(){
 });
 $('gcode-group').addEventListener('input',saveGcodeSettings);
 $('gcode-group').addEventListener('change',()=>{saveGcodeSettings();updateGcodePenFields();updateGcodeButtons();});
+const DEFAULT_GCODE_SETTINGS=Object.fromEntries(Object.values(GCODE_FIELDS).map(id=>[id,fieldValue($(id))]));
+$('btn-reset-gcode').addEventListener('click',()=>{
+  if(!confirm('G-code 出力設定をデフォルトに戻します。'))return;
+  for(const [id,v] of Object.entries(DEFAULT_GCODE_SETTINGS)){const el=$(id);if(el.type==='checkbox')el.checked=v;else el.value=v;}
+  try{localStorage.removeItem(GCODE_STORAGE_KEY);}catch(e){}
+  updateGcodePenFields();updateGcodeButtons();
+});
 loadGcodeSettings();
 updateGcodePenFields();
 
