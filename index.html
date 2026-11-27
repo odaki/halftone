@@ -846,11 +846,15 @@ function sampleSourceCmyk(p){
   const cmyk=new Float32Array(srcW*srcH*4);
   for(let i=0;i<srcW*srcH;i++){
     const r=src[i*4],g=src[i*4+1],b=src[i*4+2];
+    // 透過部分は処理対象外: インク量にアルファを掛ける（完全透明は0、半透明はその割合）。
+    // 透明画素のRGBは黒(0,0,0)で返ることが多く、掛けないと黒として塗られてしまう
+    const a=src[i*4+3]/255;
+    if(a===0)continue;
     if(p.mode==='mono'){
-      cmyk[i*4+3]=(1-(0.299*r+0.587*g+0.114*b)/255);
+      cmyk[i*4+3]=(1-(0.299*r+0.587*g+0.114*b)/255)*a;
     }else{
       const[c,m,y,k]=rgbToCmyk(r,g,b,p.gcr);
-      cmyk[i*4]=c;cmyk[i*4+1]=m;cmyk[i*4+2]=y;cmyk[i*4+3]=k;
+      cmyk[i*4]=c*a;cmyk[i*4+1]=m*a;cmyk[i*4+2]=y*a;cmyk[i*4+3]=k*a;
     }
   }
   return {cmyk,srcW,srcH};
