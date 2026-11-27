@@ -844,11 +844,13 @@ function sampleSourceCmyk(p){
   else tmpCtx.drawImage(srcImage,0,0,srcW,srcH);
   const src=tmpCtx.getImageData(0,0,srcW,srcH).data;
   const cmyk=new Float32Array(srcW*srcH*4);
+  let hasAlpha=false;
   for(let i=0;i<srcW*srcH;i++){
     const r=src[i*4],g=src[i*4+1],b=src[i*4+2];
     // 透過部分は処理対象外: インク量にアルファを掛ける（完全透明は0、半透明はその割合）。
     // 透明画素のRGBは黒(0,0,0)で返ることが多く、掛けないと黒として塗られてしまう
     const a=src[i*4+3]/255;
+    if(a<1)hasAlpha=true;
     if(a===0)continue;
     if(p.mode==='mono'){
       cmyk[i*4+3]=(1-(0.299*r+0.587*g+0.114*b)/255)*a;
@@ -857,7 +859,21 @@ function sampleSourceCmyk(p){
       cmyk[i*4]=c*a;cmyk[i*4+1]=m*a;cmyk[i*4+2]=y*a;cmyk[i*4+3]=k*a;
     }
   }
-  return {cmyk,srcW,srcH};
+  return {cmyk,srcW,srcH,hasAlpha};
+}
+
+// 透過画像のとき、PNG背景を塗る範囲を表すマスク（フル解像度。元画像のアルファをそのまま使う）。
+// 画像の配置は calcDots のサンプリング範囲と同じ（負の余白ではキャンバス全体、正の余白では余白の内側）
+function buildBackgroundMask(p,pw,ph){
+  const mask=document.createElement('canvas');mask.width=pw;mask.height=ph;
+  const mg=Math.max(0,p.marginMm);
+  const dx=mg*MM_TO_PX,dy=mg*MM_TO_PX;
+  const dw=(p.canvasWmm-2*mg)*MM_TO_PX,dh=(p.canvasHmm-2*mg)*MM_TO_PX;
+  const mc=mask.getContext('2d');
+  const cropRect=getCropRect();
+  if(cropRect)mc.drawImage(srcImage,cropRect.sx,cropRect.sy,cropRect.sw,cropRect.sh,dx,dy,dw,dh);
+  else mc.drawImage(srcImage,dx,dy,dw,dh);
+  return mask;
 }
 
 // ============================================================
@@ -1034,9 +1050,17 @@ function buildSvg(){
 // チャンネルごとのオフスクリーンキャンバスを合成するので、表示切替は描き直しなしで速い
 function redrawMainCanvas(){
   if(!lastResult)return;
-  const {pw,ph,params:p,channels,offscreens}=lastResult;
+  const {pw,ph,params:p,channels,offscreens,bgMask}=lastResult;
   ctx.fillStyle=p.bgColor;
-  if(p.canvasShape==='circle'){
+  if(bgMask){
+    // 透過画像: 元画像の不透明な部分にだけ背景色を塗り、透過部分は透明のまま残す
+    ctx.clearRect(0,0,pw,ph);
+    ctx.drawImage(bgMask,0,0);
+    ctx.save();ctx.globalCompositeOperation='source-in';
+    ctx.beginPath();
+    if(p.canvasShape==='circle')ctx.arc(pw/2,ph/2,pw/2,0,Math.PI*2);else ctx.rect(0,0,pw,ph);
+    ctx.fill();ctx.restore();
+  }else if(p.canvasShape==='circle'){
     // 円の外側は透明のまま
     ctx.clearRect(0,0,pw,ph);
     ctx.beginPath();ctx.arc(pw/2,ph/2,pw/2,0,Math.PI*2);ctx.fill();
@@ -1288,7 +1312,7 @@ function render(){
   const pw=Math.round(p.canvasWmm*MM_TO_PX),ph=Math.round(p.canvasHmm*MM_TO_PX);
   mainCanvas.width=pw;mainCanvas.height=ph;
 
-  const {cmyk,srcW,srcH}=sampleSourceCmyk(p);
+  const {cmyk,srcW,srcH,hasAlpha}=sampleSourceCmyk(p);
   const channels=MODE_CHANNELS[p.mode];
   const dots={},offscreens={};
   channels.forEach(label=>{
@@ -1301,7 +1325,8 @@ function render(){
 
   const d=new Date(), pad=n=>String(n).padStart(2,'0');
   const ts=`${d.getFullYear()}${pad(d.getMonth()+1)}${pad(d.getDate())}${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
-  lastResult={params:p,channels,dots,offscreens,pw,ph,fileBase:`halftone_${p.mode}_${ts}`};
+  const bgMask=hasAlpha?buildBackgroundMask(p,pw,ph):null;   // 不透明な画像では null（従来どおり全面に背景）
+  lastResult={params:p,channels,dots,offscreens,bgMask,pw,ph,fileBase:`halftone_${p.mode}_${ts}`};
 
   redrawMainCanvas();
   drawPreviews();
